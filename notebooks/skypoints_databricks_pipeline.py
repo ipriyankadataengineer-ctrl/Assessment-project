@@ -64,7 +64,7 @@ def save_delta_output(df, container, path, uc_table, partition_by=None):
         writer.saveAsTable(f"dbw_skypoints_loyalty.default.{uc_table}")
         try:
             bsc = get_blob_service()
-            rows_json = "\n".join(str(r[0]) for r in df.toJSON().collect())
+            rows_json = "\n".join(json.dumps(r.asDict(), default=str) for r in df.collect())
             bsc.get_blob_client(container, f"{path}/data.json").upload_blob(rows_json.encode("utf-8"), overwrite=True)
         except Exception as sync_err:
             print(f"ADLS sync note for {container}/{path}: {sync_err}")
