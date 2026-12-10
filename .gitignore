@@ -1,0 +1,12 @@
+﻿__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+data/output/
+.azure/
+*.env
+*.pdf
+build_master_pdf.py
+build_50_questions_guide.py
+
+new_doc/
