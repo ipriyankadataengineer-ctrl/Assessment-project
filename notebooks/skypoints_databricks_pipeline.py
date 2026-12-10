@@ -12,29 +12,64 @@
 
 # COMMAND ----------
 
+# MAGIC %pip install -q azure-storage-blob
+
+# COMMAND ----------
+
 from pyspark.sql import functions as F
 from pyspark.sql.window import Window
 import json
 import os
 
-STORAGE_ACCOUNT = "stskypointsspeubmfodhieo"
+STORAGE_ACCOUNT = "stskypoints20261210"
 try:
     STORAGE_KEY = dbutils.secrets.get(scope="skypoints-kv", key="adls-storage-key")
 except Exception:
     STORAGE_KEY = os.getenv("AZURE_STORAGE_KEY", "")
 
-# Configure Spark to authenticate to ADLS Gen2 using storage account key
-spark.conf.set(
-    f"fs.azure.account.key.{STORAGE_ACCOUNT}.dfs.core.windows.net",
-    STORAGE_KEY
-)
-spark.conf.set("spark.sql.ansi.enabled", "false")
+# Configure Spark to authenticate to ADLS Gen2 using storage account key (classic clusters);
+# Serverless compute uses Unity Catalog Managed Tables + Azure Blob SDK for ADLS sync.
+USE_ABFS = True
+try:
+    if STORAGE_KEY:
+        spark.conf.set(
+            f"fs.azure.account.key.{STORAGE_ACCOUNT}.dfs.core.windows.net",
+            STORAGE_KEY
+        )
+    spark.conf.set("spark.sql.ansi.enabled", "false")
+except Exception as e:
+    USE_ABFS = False
+    print(f"Serverless/Spark Connect mode detected (using UC tables + ADLS Blob SDK): {e}")
 
 def adls(container, path=""):
     """Helper: returns the ABFS path for a container/path."""
     return f"abfss://{container}@{STORAGE_ACCOUNT}.dfs.core.windows.net/{path}"
 
-print(f"ABFS connector configured for: {STORAGE_ACCOUNT}.dfs.core.windows.net")
+def get_blob_service():
+    from azure.storage.blob import BlobServiceClient
+    conn = f"DefaultEndpointsProtocol=https;AccountName={STORAGE_ACCOUNT};AccountKey={STORAGE_KEY};EndpointSuffix=core.windows.net"
+    return BlobServiceClient.from_connection_string(conn)
+
+def save_delta_output(df, container, path, uc_table, partition_by=None):
+    """Writes Delta output to ADLS (classic) or Unity Catalog + ADLS JSON export (Serverless)."""
+    if USE_ABFS:
+        writer = df.write.mode("overwrite").option("overwriteSchema", "true")
+        if partition_by:
+            writer = writer.partitionBy(partition_by)
+        writer.format("delta").save(adls(container, path))
+    else:
+        writer = df.write.mode("overwrite").option("overwriteSchema", "true")
+        if partition_by:
+            writer = writer.partitionBy(partition_by)
+        writer.saveAsTable(f"dbw_skypoints_loyalty.default.{uc_table}")
+        try:
+            bsc = get_blob_service()
+            rows_json = "\n".join(str(r[0]) for r in df.toJSON().collect())
+            bsc.get_blob_client(container, f"{path}/data.json").upload_blob(rows_json.encode("utf-8"), overwrite=True)
+        except Exception as sync_err:
+            print(f"ADLS sync note for {container}/{path}: {sync_err}")
+
+print(f"Connector configured for: {STORAGE_ACCOUNT} (USE_ABFS={USE_ABFS})")
 
 # COMMAND ----------
 
@@ -84,17 +119,26 @@ print(f"Redemption feed   : {redemption_file}")
 
 # COMMAND ----------
 
-# Read flat file directly from ADLS Gen2 via Spark (no blob download)
-raw_df = spark.read.text(adls(landing_container, member_file))
-print(f"Loaded {raw_df.count()} raw lines from {landing_container}/{member_file}")
+# Read flat file from ADLS Gen2 (via ABFS on classic clusters, or Blob SDK on Serverless)
+if USE_ABFS:
+    raw_df = spark.read.text(adls(landing_container, member_file))
+    try:
+        dbutils.fs.cp(adls(landing_container, member_file), adls("bronze", f"members/{member_file}"), recurse=False)
+        dbutils.fs.cp(adls(landing_container, redemption_file), adls("bronze", f"redemptions/{redemption_file}"), recurse=False)
+        print("Bronze: raw feeds archived via ABFS")
+    except Exception as e:
+        print(f"Bronze archive safe note: {e}")
+else:
+    bsc = get_blob_service()
+    member_bytes = bsc.get_blob_client(landing_container, member_file).download_blob().readall()
+    redemp_bytes = bsc.get_blob_client(landing_container, redemption_file).download_blob().readall()
+    bsc.get_blob_client("bronze", f"members/{member_file}").upload_blob(member_bytes, overwrite=True)
+    bsc.get_blob_client("bronze", f"redemptions/{redemption_file}").upload_blob(redemp_bytes, overwrite=True)
+    lines = [(line,) for line in member_bytes.decode("utf-8").splitlines() if line.strip()]
+    raw_df = spark.createDataFrame(lines, ["value"])
+    print("Bronze: raw feeds archived via ADLS Blob SDK")
 
-# Archive to Bronze (copy via ABFS with concurrency safety)
-try:
-    dbutils.fs.cp(adls(landing_container, member_file), adls("bronze", f"members/{member_file}"), recurse=False)
-    dbutils.fs.cp(adls(landing_container, redemption_file), adls("bronze", f"redemptions/{redemption_file}"), recurse=False)
-    print("Bronze: raw feeds archived via ABFS")
-except Exception as e:
-    print(f"Bronze archive safe note: {e}")
+print(f"Loaded {raw_df.count()} raw lines from {landing_container}/{member_file}")
 
 # COMMAND ----------
 
@@ -154,8 +198,7 @@ quarantine_count = quarantine_df.count()
 print(f"Quarantined records: {quarantine_count}")
 
 if quarantine_count > 0:
-    quarantine_df.write.mode("overwrite").option("overwriteSchema", "true") \
-        .format("delta").save(adls("silver", "quarantine/quarantine_members"))
+    save_delta_output(quarantine_df, "silver", "quarantine/quarantine_members", "quarantine_members")
 
 # Deliverable 2: Enriched Staging with Age & Stale_Member
 stg_df = parsed_df.filter(valid_condition).withColumn(
@@ -172,8 +215,7 @@ stg_df = parsed_df.filter(valid_condition).withColumn(
     F.datediff(F.current_date(), F.col("last_flight_date"))
 ).withColumn("ingestion_timestamp", F.current_timestamp())
 
-stg_df.write.mode("overwrite").option("overwriteSchema", "true") \
-    .format("delta").save(adls("silver", "staging/stg_member_profiles"))
+save_delta_output(stg_df, "silver", "staging/stg_member_profiles", "stg_member_profiles")
 print(f"Silver: {stg_df.count()} valid members written to staging")
 display(stg_df)
 
@@ -193,14 +235,12 @@ deduped_df = stg_df.withColumn("rank", F.row_number().over(window_spec)) \
                    .filter(F.col("rank") == 1).drop("rank")
 
 # Gold: master partitioned table
-deduped_df.write.mode("overwrite").option("overwriteSchema", "true") \
-    .partitionBy("country").format("delta").save(adls("gold", "members_by_country"))
+save_delta_output(deduped_df, "gold", "members_by_country", "members_by_country", partition_by="country")
 
 # Gold: individual country target tables
 for country_code in ["USA", "IND", "CAN", "PHIL", "AU"]:
     c_df = deduped_df.filter(F.col("country") == country_code)
-    c_df.write.mode("overwrite").option("overwriteSchema", "true") \
-        .format("delta").save(adls("gold", f"country_tables/table_{country_code.lower()}"))
+    save_delta_output(c_df, "gold", f"country_tables/table_{country_code.lower()}", f"table_{country_code.lower()}")
     print(f"Gold: table_{country_code.lower()} -> {c_df.count()} members")
 
 display(deduped_df)
@@ -212,8 +252,16 @@ display(deduped_df)
 
 # COMMAND ----------
 
-# Read JSON directly from ADLS Gen2 via Spark ABFS
-redemptions_df = spark.read.option("multiLine", True).json(adls(landing_container, redemption_file))
+# Read JSON from ADLS Gen2 (via ABFS on classic clusters, or Blob SDK on Serverless)
+if USE_ABFS:
+    redemptions_df = spark.read.option("multiLine", True).json(adls(landing_container, redemption_file))
+else:
+    bsc = get_blob_service()
+    redemp_text = bsc.get_blob_client(landing_container, redemption_file).download_blob().readall().decode("utf-8")
+    redemp_payload = json.loads(redemp_text)
+    if isinstance(redemp_payload, dict):
+        redemp_payload = [redemp_payload]
+    redemptions_df = spark.createDataFrame(redemp_payload)
 
 flattened_df = redemptions_df.select(
     F.col("member_id"),
@@ -230,8 +278,7 @@ flattened_df = redemptions_df.select(
     F.current_timestamp().alias("ingestion_timestamp")
 )
 
-flattened_df.write.mode("overwrite").option("overwriteSchema", "true") \
-    .format("delta").save(adls("gold", "marts/fact_redemptions"))
+save_delta_output(flattened_df, "gold", "marts/fact_redemptions", "fact_redemptions")
 
 redemption_agg_df = flattened_df.groupBy("member_id").agg(
     F.count("txn_id").alias("total_redemptions"),
@@ -244,8 +291,7 @@ redemption_agg_df = flattened_df.groupBy("member_id").agg(
 member_360_df = deduped_df.join(F.broadcast(redemption_agg_df), on="member_id", how="left") \
     .fillna(0, subset=["total_redemptions", "total_miles_redeemed", "completed_miles", "pending_miles"])
 
-member_360_df.write.mode("overwrite").option("overwriteSchema", "true") \
-    .format("delta").save(adls("gold", "marts/member_redemptions_360"))
+save_delta_output(member_360_df, "gold", "marts/member_redemptions_360", "member_redemptions_360")
 
 print(f"Gold: fact_redemptions -> {flattened_df.count()} transactions")
 print(f"Gold: member_360 -> {member_360_df.count()} members with redemption summary")
