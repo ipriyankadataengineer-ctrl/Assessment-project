@@ -94,10 +94,10 @@ except Exception:
 # Verify file existence in landing container; auto-resolve if file was renamed or different extension
 try:
     available_files = [f.name for f in dbutils.fs.ls(adls(landing_container))]
-    if member_file not in available_files:
+    if (member_file not in available_files) or member_file.lower().endswith(".json"):
         member_cands = [f for f in available_files if ("member" in f.lower() or "feed" in f.lower()) and f.lower().endswith((".csv", ".txt", ".dat"))]
         if member_cands:
-            print(f"Notice: '{member_file}' not found. Auto-resolving to: '{member_cands[0]}'")
+            print(f"Notice: '{member_file}' resolved to member feed: '{member_cands[0]}'")
             member_file = member_cands[0]
     if redemption_file not in available_files:
         redemp_cands = [f for f in available_files if "redemption" in f.lower() and f.lower().endswith(".json")]

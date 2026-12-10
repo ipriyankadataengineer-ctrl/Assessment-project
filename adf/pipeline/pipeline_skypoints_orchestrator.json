@@ -180,9 +180,9 @@
         }
       },
       {
-        "name": "Execute_Databricks_Loyalty_ETL",
-        "description": "Executes distributed PySpark loyalty transformations with dynamic file parameters.",
-        "type": "DatabricksNotebook",
+        "name": "Execute_Databricks_Serverless_ETL",
+        "description": "Triggers distributed PySpark loyalty ETL on Databricks Serverless via Managed Identity.",
+        "type": "WebActivity",
         "dependsOn": [
           {
             "activity": "Validate_Feeds_And_Process",
@@ -194,31 +194,25 @@
         "policy": {
           "timeout": "0.01:00:00",
           "retry": 1,
-          "retryIntervalInSeconds": 30,
+          "retryIntervalInSeconds": 15,
           "secureOutput": false,
           "secureInput": false
         },
         "userProperties": [],
         "typeProperties": {
-          "notebookPath": "/Shared/skypoints_databricks_pipeline",
-          "baseParameters": {
-            "member_file": {
-              "value": "@pipeline().parameters.MemberFileName",
-              "type": "Expression"
-            },
-            "redemption_file": {
-              "value": "@pipeline().parameters.RedemptionFileName",
-              "type": "Expression"
-            },
-            "container": {
-              "value": "@pipeline().parameters.LandingContainer",
-              "type": "Expression"
-            }
+          "url": "https://adb-7405618165252827.7.azuredatabricks.net/api/2.1/jobs/runs/submit",
+          "method": "POST",
+          "authentication": {
+            "type": "MSI",
+            "resource": "2ff814a6-3304-4ab8-85cb-cd0e6f879c1d"
+          },
+          "headers": {
+            "Content-Type": "application/json"
+          },
+          "body": {
+            "value": "@json(concat('{\"run_name\":\"adf-skypoints-serverless\",\"tasks\":[{\"task_key\":\"etl\",\"notebook_task\":{\"notebook_path\":\"/Shared/skypoints_databricks_pipeline\",\"base_parameters\":{\"member_file\":\"', pipeline().parameters.MemberFileName, '\",\"redemption_file\":\"', pipeline().parameters.RedemptionFileName, '\",\"container\":\"', pipeline().parameters.LandingContainer, '\"}}}]}'))",
+            "type": "Expression"
           }
-        },
-        "linkedServiceName": {
-          "referenceName": "ls_azure_databricks",
-          "type": "LinkedServiceReference"
         }
       }
     ],

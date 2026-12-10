@@ -9,9 +9,9 @@ DATA_DIR = BASE_DIR / 'data'
 SQL_DIR = BASE_DIR / 'sql'
 
 # Azure ADLS Gen2 Configuration
-AZURE_SUBSCRIPTION_ID = os.getenv('AZURE_SUBSCRIPTION_ID', '9309ca0f-f25f-47e2-b887-bb4b9af961bf')
+AZURE_SUBSCRIPTION_ID = os.getenv('AZURE_SUBSCRIPTION_ID', '31d43ca2-dafe-46af-bd5a-8e9550dadbff')
 AZURE_RESOURCE_GROUP = os.getenv('AZURE_RESOURCE_GROUP', 'rg-skypoints-loyalty')
-AZURE_STORAGE_ACCOUNT = os.getenv('AZURE_STORAGE_ACCOUNT', 'stskypointslake')
+AZURE_STORAGE_ACCOUNT = os.getenv('AZURE_STORAGE_ACCOUNT', 'stskypoints20261210')
 AZURE_LOCATION = os.getenv('AZURE_LOCATION', 'centralindia')
 
 # Medallion Containers

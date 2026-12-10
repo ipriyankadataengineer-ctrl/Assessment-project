@@ -13,7 +13,7 @@
       "events": [
         "Microsoft.Storage.BlobCreated"
       ],
-      "scope": "/subscriptions/9309ca0f-f25f-47e2-b887-bb4b9af961bf/resourceGroups/rg-skypoints-loyalty/providers/Microsoft.Storage/storageAccounts/stskypointsspeubmfodhieo"
+      "scope": "/subscriptions/31d43ca2-dafe-46af-bd5a-8e9550dadbff/resourceGroups/rg-skypoints-loyalty/providers/Microsoft.Storage/storageAccounts/stskypoints20261210"
     },
     "pipelines": [
       {

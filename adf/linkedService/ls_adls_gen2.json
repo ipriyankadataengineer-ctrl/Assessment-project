@@ -4,15 +4,7 @@
     "annotations": [],
     "type": "AzureBlobFS",
     "typeProperties": {
-      "url": "https://stskypointsspeubmfodhieo.dfs.core.windows.net",
-      "accountKey": {
-        "type": "AzureKeyVaultSecret",
-        "store": {
-          "referenceName": "ls_azure_keyvault",
-          "type": "LinkedServiceReference"
-        },
-        "secretName": "adls-storage-key"
-      }
+      "url": "https://stskypoints20261210.dfs.core.windows.net"
     }
   }
 }
